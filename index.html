@@ -76,7 +76,7 @@ const NAME={en:'English',es:'Spanish'},LABEL={en:'English',es:'Español'};
 const cfg={key:store.get('key',''),model:store.get('model','claude-haiku-5-5'),en:store.get('en','en-GB'),es:store.get('es','es-MX'),gap:+store.get('gap',2),rate:+store.get('rate',1)};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 
-let state='idle',running=false,turn='en',rec=null,transcript='',silenceTimer=null,finishing=false,busy=false,wake=null;
+let pendingSpeak=null,state='idle',running=false,turn='en',rec=null,transcript='',silenceTimer=null,finishing=false,busy=false,wake=null;
 const other=l=>l==='en'?'es':'en';
 const LABELS={idle:['Start','Tap, then speak'],listening:['Listening…','Speak, then pause. Tap to send now'],thinking:['Translating…',''],speaking:['Speaking…','Tap to skip'],wait:['Tap and speak','Your turn']};
 
@@ -111,9 +111,10 @@ function pickVoice(lang){const vs=speechSynthesis.getVoices();const l=lang.toLow
 function speak(text,lang){return new Promise(res=>{
   try{speechSynthesis.cancel()}catch(e){}
   const u=new SpeechSynthesisUtterance(text);u.lang=lang;u.rate=cfg.rate;const v=pickVoice(lang);if(v)u.voice=v;
-  let done=false;const fin=()=>{if(!done){done=true;clearTimeout(t);res()}};
+  let done=false,started=false;const fin=()=>{if(!done){done=true;clearTimeout(t);clearTimeout(st);res(started)}};
   const t=setTimeout(fin,Math.max(4000,text.length*130/cfg.rate));
-  u.onend=fin;u.onerror=fin;speechSynthesis.speak(u);});}
+  const st=setTimeout(()=>{if(!started){try{speechSynthesis.cancel()}catch(e){}fin()}},2500);
+  u.volume=1;u.onstart=()=>{started=true};u.onend=fin;u.onerror=fin;speechSynthesis.speak(u);});}
 
 /* ---------- speech in ---------- */
 function listen(){
@@ -143,7 +144,8 @@ async function handle(text,from){
   try{if(!cfg.key)throw new Error('Add your API key in Settings');tr=await translate(text,from,to)}
   catch(e){busy=false;$('live').textContent='';err(e.message||String(e));if(running){setState('wait','Tap to try again')}else setState('idle');return}
   $('live').textContent='';addTurn({from,to,original:text,translation:tr});
-  setState('speaking');await speak(tr,cfg[to]);
+  setState('speaking');const ok=await speak(tr,cfg[to]);
+  if(!ok&&running){pendingSpeak={text:tr,lang:cfg[to],to};busy=false;setTurn(to);setState('wait','Tap to hear the translation');return}
   busy=false;
   if(running){setTurn(to);await new Promise(r=>setTimeout(r,350));if(running)listen()}else setState('idle');
 }
@@ -163,9 +165,12 @@ function addTurn(r){
 async function keepAwake(){try{wake=await navigator.wakeLock?.request('screen')}catch(e){}}
 $('main').onclick=()=>{
   if(state==='idle'){running=true;err('');keepAwake();
-    try{speechSynthesis.speak(new SpeechSynthesisUtterance(''))}catch(e){}   // unlocks audio on iPhone
+    try{const u=new SpeechSynthesisUtterance('a');u.volume=0;speechSynthesis.speak(u)}catch(e){}   // unlocks audio on iPhone
     listen()}
-  else if(state==='wait'){listen()}
+  else if(state==='wait'){
+    if(pendingSpeak){const p=pendingSpeak;pendingSpeak=null;setState('speaking');
+      speak(p.text,p.lang).then(()=>{if(running){setTurn(p.to);setTimeout(listen,350)}else setState('idle')})}
+    else listen()}
   else if(state==='listening'){finish()}
   else if(state==='speaking'){try{speechSynthesis.cancel()}catch(e){}}
 };
